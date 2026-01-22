@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+raw/
+audio/
+transcripts/
+state.json
+state.md
+.processed
