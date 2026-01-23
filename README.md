@@ -10,7 +10,7 @@ Personal video diary processing pipeline. Records via iPhone (Continuity Camera)
 - iPhone with iOS 16+ (for Continuity Camera)
 - Python 3.11+
 - ffmpeg: `brew install ffmpeg`
-- Ollama with Gemma 3 27B: `ollama pull gemma3:27b-instruct-q8_0`
+- Ollama with Gemma 3 27B: `ollama pull gemma3:27b`
 
 ## Installation
 
@@ -133,7 +133,7 @@ diary export-md
 The `state.json` tracks:
 
 - **Entries**: Each diary entry with date, tags, summary, quotes
-- **Arcs**: Ongoing storylines organized by tag (DATING, RESEARCH, FRIENDS, etc.)
+- **Arcs**: Ongoing storylines organized by tag (CLASSES, RESEARCH, FRIENDS, etc.)
 
 Example state after a few entries:
 
@@ -141,14 +141,14 @@ Example state after a few entries:
 {
   "entries": [...],
   "arcs": {
-    "DATING": {
+    "CLASSES": {
       "updates": [
         {
           "date": "2026-01-15",
-          "summary": "First date went well, feeling hopeful",
+          "summary": "First class went well, feeling good",
           "quotes": [
             {
-              "text": "I actually like her and that's terrifying",
+              "text": "The professor seems really nice. Also, I think the content is manageable too.",
               "timestamp": "01:23",
               "source_file": "2026-01-15_20-30-00.mp4"
             }
@@ -167,7 +167,7 @@ Default settings in `config.py`:
 
 ```python
 whisper_model = "mlx-community/whisper-large-v3-turbo"  # Fast on M-series Macs
-llm_model = "gemma3:27b-instruct-q8_0"                  # Good quality, runs locally
+llm_model = "gemma3:27b"                  # Good quality, runs locally
 ```
 
 To use a different base directory:
@@ -207,7 +207,7 @@ Total processing time: ~30-60 seconds per minute of video (depending on your Mac
 
 **LLM processing fails:**
 - Make sure Ollama is running: `ollama serve`
-- Pull the model: `ollama pull gemma3:27b-instruct-q8_0`
+- Pull the model: `ollama pull gemma3:27b`
 - Check Ollama status: `curl http://localhost:11434/api/tags`
 
 **ffmpeg not found:**
