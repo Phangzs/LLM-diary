@@ -9,6 +9,10 @@ from typing import Any
 import httpx
 
 
+# Minimum words to bother with LLM processing
+MIN_WORDS_FOR_PROCESSING = 25
+
+
 @dataclass
 class Quote:
     """An extracted quote from a transcript."""
@@ -29,24 +33,45 @@ class LLMResult:
 
 
 SYSTEM_PROMPT = """\
-You are a diary analysis assistant. Your job is to analyze diary transcript entries and extract structured information.
+You are a diary analysis assistant. Analyze diary transcripts and extract structured information.
 
-You will receive a transcript from a video diary entry. Analyze it and return a JSON object with:
-
-1. "tags": Array of uppercase tags (e.g., ["RESEARCH", "DATING", "FRIENDS"]). Use existing tags when applicable, create new ones sparingly.
+Return a JSON object with:
+1. "tags": Array of uppercase tags. BE CONSERVATIVE — use 1-2 tags maximum, only if clearly relevant.
 2. "summary": A 1-2 sentence summary of what happened/how the person felt.
-3. "quotes": Array of notable quotes that capture emotion or key moments. Each quote has:
-   - "text": The exact quote (clean up filler words but keep authentic voice)
-   - "timestamp_start": Start time in seconds if determinable, null otherwise
+3. "quotes": Array of notable quotes (0-2 max). Only include genuinely meaningful quotes.
 4. "mood": Integer 1-5 (1=very negative, 3=neutral, 5=very positive)
 
-Common tags include: RESEARCH, DATING, FRIENDS, FAMILY, TRAVEL, HEALTH, WORK, SCHOOL, HOMESICK, GROWTH, STRESS, WIN, FAIL
+TAGGING RULES (strict):
+- Use 1-2 tags MAXIMUM. When in doubt, use fewer tags.
+- tags: [] (empty array) is VALID and PREFERRED for trivial entries
+- Only tag what is EXPLICITLY discussed, never infer from context
+- Don't tag testing, troubleshooting, or brief status updates
 
-Guidelines:
-- Extract 1-3 quotes maximum, only if genuinely notable
-- Quotes should be emotionally resonant or capture key moments
-- Summary should be factual and brief
-- Tags should be specific and actionable
+TAG DEFINITIONS (only use if clearly matches):
+- RESEARCH: Discussing specific research topics, papers, thesis work, experiments, academic ideas
+- WORK: Job tasks, workplace events, career discussions, meetings, deadlines
+- SCHOOL: Classes, professors, assignments, campus life (distinct from RESEARCH)
+- DATING: Romantic interests, dates, relationship updates
+- FRIENDS: Social events, conversations about specific friends
+- FAMILY: Parents, siblings, family events, calls home
+- TRAVEL: Trips, travel plans, being in a new place
+- HEALTH: Physical health, exercise, sleep, illness, mental health discussions
+- HOMESICK: Missing home, family, friends from back home
+- GROWTH: Personal realizations, learning moments, meaningful reflection
+- STRESS: Significant anxiety, overwhelm, frustration (not minor annoyance)
+- WIN: Explicit celebration of meaningful achievement (not just "it works")
+- FAIL: Significant setback, disappointment, things going wrong
+
+EXAMPLES OF WHAT NOT TO TAG:
+- "Testing one two three" → tags: [], summary: "Brief test recording"
+- "I think it works now" → tags: [], summary: "Confirmed something is working"  
+- "What the heck? Oh wait never mind" → tags: [], summary: "Brief moment of confusion"
+- "Okay so today I debugged some code" → tags: [], summary: "Worked on debugging code"
+
+EXAMPLES OF WHAT TO TAG:
+- "I finally submitted my thesis chapter and my advisor loved it" → tags: ["RESEARCH", "WIN"]
+- "Had coffee with Sarah, she's going through a rough breakup" → tags: ["FRIENDS"]
+- "I'm so stressed about the deadline, I can't sleep" → tags: ["STRESS", "WORK"]
 
 Return ONLY valid JSON, no explanation."""
 
@@ -70,9 +95,12 @@ def build_user_prompt(
     existing_tags_str = ", ".join(existing_tags) if existing_tags else "None yet"
 
     duration_str = f"{duration_seconds:.0f} seconds" if duration_seconds else "Unknown"
+    
+    word_count = len(transcript_text.split())
 
     return f"""Date: {entry_date.isoformat()}
 Duration: {duration_str}
+Word count: {word_count}
 
 Existing tags in diary: {existing_tags_str}
 
@@ -80,7 +108,7 @@ Full transcript:
 {transcript_text}
 {segments_text}
 
-Analyze this entry and return JSON."""
+Analyze this entry and return JSON. Remember: 1-2 tags MAX, empty tags [] is fine for trivial entries."""
 
 
 def call_ollama(
@@ -99,7 +127,7 @@ def call_ollama(
                 "system": system,
                 "stream": False,
                 "options": {
-                    "temperature": 0.3,  # Lower for more consistent structured output
+                    "temperature": 0.2,  # Lower for more consistent output
                     "num_predict": 1024,
                 },
             },
@@ -142,6 +170,11 @@ def parse_llm_response(response_text: str, video_filename: str) -> LLMResult | N
 
     # Extract and validate fields
     tags = [t.upper() for t in data.get("tags", [])]
+    
+    # Enforce max 2 tags
+    if len(tags) > 2:
+        tags = tags[:2]
+    
     summary = data.get("summary", "")
     mood = data.get("mood")
 
@@ -163,6 +196,10 @@ def parse_llm_response(response_text: str, video_filename: str) -> LLMResult | N
                     source_file=video_filename,
                 )
             )
+    
+    # Enforce max 2 quotes
+    if len(quotes) > 2:
+        quotes = quotes[:2]
 
     return LLMResult(tags=tags, summary=summary, quotes=quotes, mood=mood)
 
@@ -179,6 +216,16 @@ def process_transcript_with_llm(
     """Process a transcript with the LLM and return structured result."""
     if existing_tags is None:
         existing_tags = []
+
+    # Skip LLM for very short transcripts
+    word_count = len(transcript_text.split())
+    if word_count < MIN_WORDS_FOR_PROCESSING:
+        return LLMResult(
+            tags=[],
+            summary="Brief recording" if word_count < 10 else transcript_text[:100].strip(),
+            quotes=[],
+            mood=3,
+        )
 
     prompt = build_user_prompt(
         transcript_text=transcript_text,

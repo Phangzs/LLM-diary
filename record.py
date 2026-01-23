@@ -189,7 +189,19 @@ def preview_before_recording(camera_index: int) -> bool:
 
     window_name = "Preview - R to Record, Q to Cancel"
     cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+    cv2.moveWindow(window_name, 100, 100) 
     cv2.resizeWindow(window_name, 960, 540)
+    
+    # Show first frame to materialize the window
+    ret, frame = cap.read()
+    if ret:
+        cv2.imshow(window_name, frame)
+        cv2.waitKey(1)
+
+    # Now bring to front
+    cv2.setWindowProperty(window_name, cv2.WND_PROP_TOPMOST, 1)
+    cv2.waitKey(1)
+    cv2.setWindowProperty(window_name, cv2.WND_PROP_TOPMOST, 0)  # Remove topmost so it's normal
 
     result = False
     frame_count = 0

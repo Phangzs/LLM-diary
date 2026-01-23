@@ -2,20 +2,25 @@
 """
 Diary processing pipeline.
 
-Records video diaries, transcribes them locally with Whisper,
+Records video diaries, transcribes them locally with Whisper/Parakeet,
 and uses a local LLM to tag, extract quotes, and maintain a living state document.
 """
 
 import json
 import subprocess
-import sys
+from datetime import date as date_type
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 import click
 
-from config import Config
+from config import (
+    Config,
+    LLM_MODELS,
+    WHISPER_MODELS,
+    resolve_llm_model,
+    resolve_whisper_model,
+)
 from llm import process_transcript_with_llm
 from record import record_diary_entry
 from state import StateManager
@@ -30,14 +35,14 @@ def extract_audio(video_path: Path, audio_path: Path) -> bool:
                 "ffmpeg",
                 "-i",
                 str(video_path),
-                "-vn",  # No video
+                "-vn",
                 "-acodec",
-                "pcm_s16le",  # WAV format for Whisper
+                "pcm_s16le",
                 "-ar",
-                "16000",  # 16kHz sample rate
+                "16000",
                 "-ac",
-                "1",  # Mono
-                "-y",  # Overwrite
+                "1",
+                "-y",
                 str(audio_path),
             ],
             check=True,
@@ -94,6 +99,18 @@ def mark_as_processed(config: Config, video_path: Path) -> None:
         f.write(f"{video_path.name}\n")
 
 
+def unmark_as_processed(config: Config, video_filename: str) -> None:
+    """Remove a video from the processed list."""
+    processed_file = config.base_dir / ".processed"
+    if processed_file.exists():
+        lines = processed_file.read_text().strip().split("\n")
+        lines = [l for l in lines if l and l != video_filename]
+        if lines:
+            processed_file.write_text("\n".join(lines) + "\n")
+        else:
+            processed_file.write_text("")
+
+
 def process_single_video(
     video_path: Path,
     config: Config,
@@ -105,24 +122,20 @@ def process_single_video(
     click.echo(f"Processing: {video_path.name}")
     click.echo(f"{'='*60}")
 
-    # Generate output paths
     stem = video_path.stem
     audio_path = config.audio_dir / f"{stem}.wav"
     transcript_path = config.transcripts_dir / f"{stem}.json"
 
-    # Step 1: Extract audio
     click.echo("→ Extracting audio...")
     if not extract_audio(video_path, audio_path):
         return False
 
-    # Step 2: Transcribe
-    click.echo("→ Transcribing with Whisper...")
+    click.echo(f"→ Transcribing with {config.whisper_model.split('/')[-1]}...")
     transcript_result = transcribe_audio(audio_path, config.whisper_model)
     if transcript_result is None:
         click.echo("Error: Transcription failed", err=True)
         return False
 
-    # Save transcript
     transcript_path.write_text(json.dumps(transcript_result, indent=2, ensure_ascii=False))
 
     full_text = transcript_result["text"]
@@ -131,10 +144,8 @@ def process_single_video(
     if verbose:
         click.echo(f"   Transcribed {len(full_text)} characters")
 
-    # Step 3: Process with LLM
     click.echo(f"→ Processing with {config.llm_model}...")
 
-    # Parse date from filename if possible (format: YYYY-MM-DD_HH-MM-SS or similar)
     try:
         date_str = stem.split("_")[0]
         entry_date = datetime.strptime(date_str, "%Y-%m-%d").date()
@@ -161,7 +172,6 @@ def process_single_video(
         click.echo(f"   Tags: {', '.join(llm_result.tags)}")
         click.echo(f"   Quotes: {len(llm_result.quotes)}")
 
-    # Step 4: Update state
     click.echo("→ Updating state...")
     state_manager.add_entry(
         date=entry_date,
@@ -194,11 +204,18 @@ def cli(ctx: click.Context, base_dir: Path) -> None:
 @cli.command()
 @click.option("--verbose", "-v", is_flag=True, help="Verbose output")
 @click.option("--dry-run", is_flag=True, help="Show what would be processed without doing it")
+@click.option("--model", "-m", type=str, help="LLM model to use (e.g., qwen3, gemma3)")
+@click.option("--whisper", "-w", type=str, help="Whisper model to use (e.g., parakeet, whisper)")
 @click.pass_context
-def process(ctx: click.Context, verbose: bool, dry_run: bool) -> None:
+def process(ctx: click.Context, verbose: bool, dry_run: bool, model: str | None, whisper: str | None) -> None:
     """Process all unprocessed video files."""
     config = Config(ctx.obj["base_dir"])
     config.ensure_dirs()
+
+    if model:
+        config.llm_model = resolve_llm_model(model)
+    if whisper:
+        config.whisper_model = resolve_whisper_model(whisper)
 
     unprocessed = find_unprocessed_videos(config)
 
@@ -207,6 +224,8 @@ def process(ctx: click.Context, verbose: bool, dry_run: bool) -> None:
         return
 
     click.echo(f"Found {len(unprocessed)} unprocessed video(s)")
+    click.echo(f"Transcription: {config.whisper_model.split('/')[-1]}")
+    click.echo(f"LLM: {config.llm_model}")
 
     if dry_run:
         for v in unprocessed:
@@ -231,16 +250,19 @@ def status(ctx: click.Context) -> None:
     """Show current diary status."""
     config = Config(ctx.obj["base_dir"])
 
+    click.echo(f"Diary Status")
+    click.echo(f"{'='*40}")
+    click.echo(f"LLM: {config.llm_model}")
+    click.echo(f"Transcription: {config.whisper_model}")
+
     if not config.state_file.exists():
-        click.echo("No diary entries yet.")
+        click.echo("\nNo diary entries yet.")
         return
 
     state_manager = StateManager(config.state_file)
     state = state_manager.state
 
-    click.echo(f"Diary Status")
-    click.echo(f"{'='*40}")
-    click.echo(f"Total entries: {len(state.entries)}")
+    click.echo(f"\nTotal entries: {len(state.entries)}")
 
     if state.entries:
         dates = [e.date for e in state.entries]
@@ -268,23 +290,34 @@ def init(ctx: click.Context) -> None:
 
 
 @cli.command()
-@click.option("--duration", "-d", type=float, help="Max duration in seconds (default: unlimited)")
+@click.option("--duration", "-d", type=float, help="Max duration in seconds")
 @click.option("--no-iphone", is_flag=True, help="Don't try to use iPhone camera")
-@click.option("--no-fallback", is_flag=True, help="Don't fall back to built-in camera if iPhone unavailable")
+@click.option("--no-fallback", is_flag=True, help="Don't fall back to built-in camera")
+@click.option("--no-preview", is_flag=True, help="Skip framing preview")
 @click.option("--verbose", "-v", is_flag=True, help="Verbose output")
-@click.option("--process/--no-process", default=True, help="Automatically process after recording")
+@click.option("--process/--no-process", default=True, help="Auto-process after recording")
+@click.option("--model", "-m", type=str, help="LLM model to use")
+@click.option("--whisper", "-w", type=str, help="Whisper model to use")
 @click.pass_context
 def record(
     ctx: click.Context,
     duration: float | None,
     no_iphone: bool,
     no_fallback: bool,
+    no_preview: bool,
     verbose: bool,
     process: bool,
+    model: str | None,
+    whisper: str | None,
 ) -> None:
-    """Record a video diary entry using iPhone (Continuity Camera) or built-in camera."""
+    """Record a video diary entry using iPhone or built-in camera."""
     config = Config(ctx.obj["base_dir"])
     config.ensure_dirs()
+
+    if model:
+        config.llm_model = resolve_llm_model(model)
+    if whisper:
+        config.whisper_model = resolve_whisper_model(whisper)
 
     click.echo("🎬 Starting diary recording\n")
 
@@ -293,13 +326,13 @@ def record(
         use_iphone=not no_iphone,
         fallback_to_builtin=not no_fallback,
         duration=duration,
+        preview=not no_preview,
         verbose=verbose,
     )
 
     if output_path is None:
         ctx.exit(1)
 
-    # Optionally process immediately
     if process:
         click.echo("\n" + "=" * 60)
         click.echo("Processing recording...")
@@ -343,9 +376,200 @@ def arc(ctx: click.Context, tag: str) -> None:
         click.echo(f"\n[{update.date}]")
         click.echo(f"  {update.summary}")
         for quote in update.quotes:
-            click.echo(f"  → \"{quote.text}\"")
+            click.echo(f'  → "{quote.text}"')
             if quote.timestamp:
                 click.echo(f"     @ {quote.timestamp} in {quote.source_file}")
+
+
+@cli.command()
+@click.option("--date", "-d", type=str, help="Delete entry by date (YYYY-MM-DD)")
+@click.option("--last", "-l", is_flag=True, help="Delete most recent entry")
+@click.option("--keep-files", is_flag=True, help="Keep video/audio/transcript files")
+@click.option("--force", "-f", is_flag=True, help="Skip confirmation")
+@click.pass_context
+def delete(ctx: click.Context, date: str | None, last: bool, keep_files: bool, force: bool) -> None:
+    """Delete a diary entry."""
+    config = Config(ctx.obj["base_dir"])
+
+    if not config.state_file.exists():
+        click.echo("No diary entries yet.")
+        return
+
+    state_manager = StateManager(config.state_file)
+    entries = state_manager.state.entries
+
+    if not entries:
+        click.echo("No entries to delete.")
+        return
+
+    target_entry = None
+
+    if last:
+        target_entry = entries[-1]
+    elif date:
+        try:
+            target_date = date_type.fromisoformat(date)
+            for e in entries:
+                if e.date == target_date:
+                    target_entry = e
+                    break
+            if target_entry is None:
+                click.echo(f"No entry found for date: {date}")
+                return
+        except ValueError:
+            click.echo(f"Invalid date format: {date}. Use YYYY-MM-DD.")
+            return
+    else:
+        # Interactive selection
+        click.echo("\nEntries:")
+        for i, e in enumerate(entries):
+            summary = e.summary[:50] + "..." if len(e.summary) > 50 else e.summary
+            click.echo(f"  [{i+1}] {e.date} - {summary}")
+
+        click.echo()
+        choice = click.prompt("Enter number to delete (0 to cancel)", type=int, default=0)
+        if choice == 0 or choice > len(entries):
+            click.echo("Cancelled.")
+            return
+        target_entry = entries[choice - 1]
+
+    if target_entry is None:
+        click.echo("Entry not found.")
+        return
+
+    # Show what will be deleted
+    click.echo(f"\nWill delete:")
+    click.echo(f"  Date: {target_entry.date}")
+    click.echo(f"  Summary: {target_entry.summary}")
+    click.echo(f"  Tags: {', '.join(target_entry.tags)}")
+    click.echo(f"  Video: {target_entry.video_file}")
+
+    if not force:
+        if not click.confirm("\nAre you sure?"):
+            click.echo("Cancelled.")
+            return
+
+    # Delete files unless --keep-files
+    if not keep_files:
+        video_path = config.raw_dir / target_entry.video_file
+        transcript_path = config.transcripts_dir / target_entry.transcript_file
+        audio_stem = Path(target_entry.video_file).stem
+        audio_path = config.audio_dir / f"{audio_stem}.wav"
+
+        for f in [video_path, transcript_path, audio_path]:
+            if f.exists():
+                f.unlink()
+                click.echo(f"  Deleted: {f.name}")
+
+    # Remove from state
+    state_manager.state.entries.remove(target_entry)
+
+    # Clean up arcs
+    for tag in target_entry.tags:
+        if tag in state_manager.state.arcs:
+            arc = state_manager.state.arcs[tag]
+            arc.updates = [u for u in arc.updates if u.video_file != target_entry.video_file]
+            # Remove arc if empty
+            if not arc.updates:
+                del state_manager.state.arcs[tag]
+
+    state_manager.save()
+
+    # Remove from .processed
+    unmark_as_processed(config, target_entry.video_file)
+
+    click.echo(f"\n✓ Deleted entry from {target_entry.date}")
+
+
+@cli.command()
+@click.option("--output", "-o", type=click.Path(path_type=Path), help="Output file (default: stdout)")
+@click.pass_context
+def review(ctx: click.Context, output: Path | None) -> None:
+    """Show full narrative view of all arcs (year-end review)."""
+    config = Config(ctx.obj["base_dir"])
+
+    if not config.state_file.exists():
+        click.echo("No diary entries yet.")
+        return
+
+    state_manager = StateManager(config.state_file)
+    state = state_manager.state
+
+    if not state.entries:
+        click.echo("No entries yet.")
+        return
+
+    lines: list[str] = []
+
+    # Header
+    dates = [e.date for e in state.entries]
+    lines.append("=" * 60)
+    lines.append(f"  DIARY REVIEW: {min(dates)} → {max(dates)}")
+    lines.append(f"  {len(state.entries)} entries across {len(state.arcs)} arcs")
+    lines.append("=" * 60)
+    lines.append("")
+
+    # Sort arcs by number of updates (most active first)
+    sorted_arcs = sorted(
+        state.arcs.items(),
+        key=lambda x: len(x[1].updates),
+        reverse=True,
+    )
+
+    for arc_name, arc in sorted_arcs:
+        lines.append(f"\n## {arc_name} ({len(arc.updates)} updates)")
+        lines.append("-" * 40)
+
+        for update in arc.updates:
+            lines.append(f"\n[{update.date}]")
+            lines.append(f"  {update.summary}")
+
+            for quote in update.quotes:
+                lines.append(f'  → "{quote.text}"')
+                if quote.timestamp:
+                    lines.append(f"     @ {quote.timestamp}")
+
+        lines.append("")
+
+    # Stats
+    lines.append("=" * 60)
+    lines.append("  STATS")
+    lines.append("=" * 60)
+
+    # Mood trend if available
+    moods = [e.mood for e in state.entries if e.mood is not None]
+    if moods:
+        avg_mood = sum(moods) / len(moods)
+        lines.append(f"  Average mood: {avg_mood:.1f}/5")
+
+    # Most active arcs
+    lines.append("\n  Most active arcs:")
+    for arc_name, arc in sorted_arcs[:5]:
+        lines.append(f"    • {arc_name}: {len(arc.updates)} entries")
+
+    # Tag frequency by month (if enough data)
+    if len(state.entries) >= 5:
+        lines.append("\n  Timeline:")
+        entries_by_month: dict[str, list[str]] = {}
+        for e in state.entries:
+            month_key = e.date.strftime("%Y-%m")
+            if month_key not in entries_by_month:
+                entries_by_month[month_key] = []
+            entries_by_month[month_key].extend(e.tags)
+
+        for month, tags in sorted(entries_by_month.items()):
+            from collections import Counter
+            tag_counts = Counter(tags)
+            top_tags = ", ".join(f"{t}" for t, _ in tag_counts.most_common(3))
+            lines.append(f"    {month}: {top_tags}")
+
+    content = "\n".join(lines)
+
+    if output:
+        output.write_text(content)
+        click.echo(f"Exported to: {output}")
+    else:
+        click.echo(content)
 
 
 @cli.command()
@@ -366,13 +590,62 @@ def devices() -> None:
         iphone_marker = " ← iPhone" if dev.is_iphone else ""
         click.echo(f"  [{dev.index}] {dev.name}{iphone_marker}")
 
-    # Check for iPhone
     iphone_cams = [c for c in cameras if c.is_iphone]
     if not iphone_cams:
         click.echo("\n⚠️  No iPhone camera detected.")
         click.echo("   Make sure Continuity Camera is enabled and iPhone is unlocked.")
     else:
         click.echo(f"\n✓ iPhone camera ready: {iphone_cams[0].name}")
+
+
+@cli.command()
+@click.argument("model", required=False)
+@click.option("--llm", "-l", "list_llm", is_flag=True, help="List LLM model aliases")
+@click.option("--whisper", "-w", "whisper_model", type=str, help="Set whisper/transcription model")
+@click.option("--list-whisper", is_flag=True, help="List whisper model aliases")
+@click.pass_context
+def model(ctx: click.Context, model: str | None, list_llm: bool, whisper_model: str | None, list_whisper: bool) -> None:
+    """Get or set models. Use 'diary model <name>' to set LLM, '--whisper <name>' to set transcription."""
+    config = Config(ctx.obj["base_dir"])
+    config.ensure_dirs()
+
+    if list_llm:
+        click.echo("LLM model aliases:")
+        for alias, full_name in LLM_MODELS.items():
+            marker = " ← current" if full_name == config.llm_model else ""
+            click.echo(f"  {alias}: {full_name}{marker}")
+        click.echo("\nYou can also use any Ollama model name directly.")
+        return
+
+    if list_whisper:
+        click.echo("Whisper/ASR model aliases:")
+        for alias, full_name in WHISPER_MODELS.items():
+            marker = " ← current" if full_name == config.whisper_model else ""
+            click.echo(f"  {alias}: {full_name}{marker}")
+        click.echo("\nYou can also use any HuggingFace model name directly.")
+        return
+
+    changed = False
+
+    if whisper_model:
+        new_model = resolve_whisper_model(whisper_model)
+        config.whisper_model = new_model
+        click.echo(f"Whisper model set to: {new_model}")
+        changed = True
+
+    if model:
+        new_model = resolve_llm_model(model)
+        config.llm_model = new_model
+        click.echo(f"LLM model set to: {new_model}")
+        changed = True
+
+    if changed:
+        config.save_config()
+    elif not list_llm and not list_whisper:
+        click.echo(f"LLM: {config.llm_model}")
+        click.echo(f"Whisper: {config.whisper_model}")
+        click.echo("\nUse 'diary model -l' to list LLM aliases")
+        click.echo("Use 'diary model --list-whisper' to list transcription aliases")
 
 
 @cli.command()
@@ -408,11 +681,11 @@ def export_md(ctx: click.Context) -> None:
         lines.append(f"### {arc_name}")
         lines.append(f"*Last updated: {latest.date}*\n")
 
-        for update in arc.updates[-5:]:  # Last 5 updates
+        for update in arc.updates[-5:]:
             lines.append(f"**[{update.date}]** {update.summary}")
             for quote in update.quotes:
                 ts = f" @ {quote.timestamp}" if quote.timestamp else ""
-                lines.append(f"> \"{quote.text}\"{ts}")
+                lines.append(f'> "{quote.text}"{ts}')
             lines.append("")
 
     md_path.write_text("\n".join(lines))

@@ -1,28 +1,29 @@
 # diary-tool
 
-Personal video diary processing pipeline. Records via iPhone (Continuity Camera), transcribes locally with Whisper, and uses a local LLM to tag, extract quotes, and maintain a living state document.
+Personal video diary processing pipeline. Records via iPhone (Continuity Camera), transcribes locally with Parakeet, and uses a local LLM to tag, extract quotes, and maintain a living state document.
 
 **100% local. 100% private.**
 
 ## Requirements
 
-- macOS Ventura or later
+- macOS Ventura or later (Apple Silicon recommended)
 - iPhone with iOS 16+ (for Continuity Camera)
 - Python 3.11+
 - ffmpeg: `brew install ffmpeg`
-- Ollama with Gemma 3 27B: `ollama pull gemma3:27b`
+- Ollama: `brew install ollama`
 
 ## Installation
 
 ```bash
-# Clone or copy the diary-tool directory
-cd diary-tool
+# Clone the repo
+git clone https://github.com/Phangzs/LLM-diary.git
+cd LLM-diary
 
 # Install with uv (recommended)
 uv pip install -e .
 
-# Or with pip
-pip install -e .
+# Pull the default LLM
+ollama pull qwen3:30b-a3b
 ```
 
 ## Quick Start
@@ -44,33 +45,12 @@ diary record
 Records a video diary entry using your iPhone camera via Continuity Camera.
 
 ```bash
-# Basic recording (press Ctrl+C to stop)
-diary record
-
-# Record for max 2 minutes
-diary record --duration 120
-
-# Record without auto-processing (just save the video)
-diary record --no-process
-
-# Use built-in camera if iPhone unavailable
-diary record  # (automatic fallback)
-
-# Force built-in camera only
-diary record --no-iphone
+diary record                # Record with preview, auto-process
+diary record --duration 120 # Max 2 minutes
+diary record --no-process   # Just save video, don't process
+diary record --no-preview   # Skip framing preview
+diary record --no-iphone    # Force built-in camera
 ```
-
-**Continuity Camera Setup:**
-1. iPhone and Mac signed into same iCloud account
-2. iPhone: Settings > General > AirPlay & Continuity > Continuity Camera ON
-3. Bluetooth and WiFi enabled on both devices
-4. iPhone unlocked and nearby (within 30 feet)
-
-If Continuity Camera is finicky:
-- Connect iPhone via USB cable for more reliable connection
-- Make sure iPhone is in landscape orientation
-- Restart Bluetooth on both devices
-- Run `diary devices` to debug
 
 ### `diary process`
 
@@ -82,13 +62,41 @@ diary process --dry-run # See what would be processed
 diary process -v        # Verbose output
 ```
 
+### `diary delete`
+
+Delete diary entries and their associated files.
+
+```bash
+diary delete              # Interactive selection
+diary delete --last       # Delete most recent
+diary delete -d 2026-01-23  # Delete by date
+diary delete --keep-files # Remove from state but keep video files
+```
+
+### `diary review`
+
+Full narrative view of all arcs — useful for year-end reflection.
+
+```bash
+diary review              # Print to stdout
+diary review -o review.txt  # Save to file
+```
+
+### `diary model`
+
+View or change transcription and LLM models.
+
+```bash
+diary model                     # Show current models
+diary model -l                  # List LLM aliases
+diary model --list-whisper      # List transcription aliases
+diary model qwen3               # Set LLM
+diary model --whisper parakeet  # Set transcription model
+```
+
 ### `diary status`
 
 Show current diary status and active arcs.
-
-```bash
-diary status
-```
 
 ### `diary arc <TAG>`
 
@@ -101,19 +109,39 @@ diary arc RESEARCH
 
 ### `diary devices`
 
-List available camera and audio devices. Useful for debugging Continuity Camera issues.
-
-```bash
-diary devices
-```
+List available camera and audio devices. Useful for debugging Continuity Camera.
 
 ### `diary export-md`
 
 Export the state as a human-readable Markdown file.
 
+## Models
+
+### Transcription (Speech-to-Text)
+
+| Alias | Model | Notes |
+|-------|-------|-------|
+| `parakeet` | `mlx-community/parakeet-tdt-0.6b-v2` | **Default.** 2x faster than Whisper, English-only |
+| `parakeet-v3` | `mlx-community/parakeet-tdt-0.6b-v3` | Multilingual (25 languages) |
+| `whisper` | `mlx-community/whisper-large-v3-turbo` | Multilingual, slightly more accurate |
+
+### LLM (Tagging & Summarization)
+
+| Alias | Model | Notes |
+|-------|-------|-------|
+| `qwen3` | `qwen3:30b-a3b` | **Default.** Good balance of speed/quality |
+| `qwen3-80b` | `qwen3-next-80b-a3b:q4_k_m` | Higher quality, slower |
+| `gemma3` | `gemma3:27b` | Good all-rounder |
+| `llama` | `llama3.3:70b-instruct-q4_k_m` | Alternative |
+
+Switch models:
 ```bash
-diary export-md
-# Creates ~/diary/state.md
+# Per-command override
+diary record -m qwen3-80b -w whisper
+
+# Set as default
+diary model qwen3
+diary model --whisper parakeet
 ```
 
 ## Directory Structure
@@ -122,9 +150,9 @@ diary export-md
 ~/diary/
 ├── raw/              # Your video files
 ├── audio/            # Extracted audio (auto-generated)
-├── transcripts/      # Whisper transcripts (JSON)
+├── transcripts/      # Transcripts (JSON)
 ├── state.json        # Machine-readable state
-├── state.md          # Human-readable state (via export-md)
+├── config.json       # Your model preferences
 └── .processed        # Tracks processed files
 ```
 
@@ -133,82 +161,53 @@ diary export-md
 The `state.json` tracks:
 
 - **Entries**: Each diary entry with date, tags, summary, quotes
-- **Arcs**: Ongoing storylines organized by tag (CLASSES, RESEARCH, FRIENDS, etc.)
+- **Arcs**: Ongoing storylines organized by tag (DATING, RESEARCH, FRIENDS, etc.)
 
-Example state after a few entries:
+Tags are generated automatically by the LLM based on what you talk about. Each unique tag becomes an "arc" that tracks progression over time.
 
-```json
-{
-  "entries": [...],
-  "arcs": {
-    "CLASSES": {
-      "updates": [
-        {
-          "date": "2026-01-15",
-          "summary": "First class went well, feeling good",
-          "quotes": [
-            {
-              "text": "The professor seems really nice. Also, I think the content is manageable too.",
-              "timestamp": "01:23",
-              "source_file": "2026-01-15_20-30-00.mp4"
-            }
-          ]
-        }
-      ]
-    },
-    "RESEARCH": {...}
-  }
-}
-```
+## Continuity Camera Setup
 
-## Configuration
+1. iPhone and Mac signed into same iCloud account
+2. iPhone: Settings > General > AirPlay & Continuity > Continuity Camera ON
+3. Bluetooth and WiFi enabled on both devices
+4. iPhone unlocked and nearby
 
-Default settings in `config.py`:
+If finicky:
+- Connect iPhone via USB cable
+- Run `diary devices` to debug
+- Restart Bluetooth on both devices
 
-```python
-whisper_model = "mlx-community/whisper-large-v3-turbo"  # Fast on M-series Macs
-llm_model = "gemma3:27b"                  # Good quality, runs locally
-```
+## Storage
 
-To use a different base directory:
+Rough estimates for 1080p 30fps video:
+- 1 min entry: ~60-80 MB
+- 3 entries/week for a year: ~25-35 GB
+- 1TB external SSD holds ~30 years
 
-```bash
-diary --base-dir ~/Documents/my-diary record
-```
-
-## How It Works
-
-1. **Record**: ffmpeg captures video from iPhone via AVFoundation
-2. **Extract audio**: ffmpeg converts video to 16kHz mono WAV
-3. **Transcribe**: mlx-whisper transcribes locally on your Mac
-4. **Analyze**: Gemma 3 27B (via Ollama) tags, extracts quotes, generates summary
-5. **Update state**: Results appended to state.json, arcs updated
-
-Total processing time: ~30-60 seconds per minute of video (depending on your Mac).
+Tip: Delete `.wav` files in `audio/` after processing to save ~1GB/year (original video contains audio).
 
 ## Privacy
 
 - All processing happens locally on your Mac
 - No data is sent to any cloud service
 - Videos, transcripts, and state stay on your machine
-- Move to external SSD yearly if needed
 
 ## Troubleshooting
 
 **iPhone camera not detected:**
 - Run `diary devices` to see what's available
 - Unlock iPhone and bring it close to Mac
-- Try connecting via USB cable
+- Try USB cable connection
 - Restart Bluetooth on both devices
 
 **Transcription fails:**
-- Make sure audio is audible in the video
-- Check that mlx-whisper is installed: `pip show mlx-whisper`
+- Check audio is audible in video
+- Verify parakeet-mlx installed: `pip show parakeet-mlx`
 
 **LLM processing fails:**
-- Make sure Ollama is running: `ollama serve`
-- Pull the model: `ollama pull gemma3:27b`
-- Check Ollama status: `curl http://localhost:11434/api/tags`
+- Start Ollama: `ollama serve`
+- Pull model: `ollama pull qwen3-next-30b-a3b:q8_0`
+- Check status: `ollama list`
 
-**ffmpeg not found:**
-- Install: `brew install ffmpeg`
+**Preview window not closing:**
+- Press 'Q' in the window, or Ctrl+C in terminal
