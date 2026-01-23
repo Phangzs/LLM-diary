@@ -3,13 +3,14 @@
 import re
 import shutil
 import subprocess
-import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 import click
+import cv2
+import numpy as np
 
 
 @dataclass
@@ -45,7 +46,6 @@ def list_avfoundation_devices() -> tuple[list[CameraDevice], list[AudioDevice]]:
     audio_devices: list[AudioDevice] = []
 
     try:
-        # ffmpeg outputs device list to stderr
         result = subprocess.run(
             [
                 "ffmpeg",
@@ -61,8 +61,6 @@ def list_avfoundation_devices() -> tuple[list[CameraDevice], list[AudioDevice]]:
         )
 
         output = result.stderr
-
-        # Parse video devices
         video_section = False
         audio_section = False
 
@@ -76,7 +74,6 @@ def list_avfoundation_devices() -> tuple[list[CameraDevice], list[AudioDevice]]:
                 audio_section = True
                 continue
 
-            # Match device lines like: [AVFoundation indev @ 0x...] [0] iPhone 17 Pro Camera
             match = re.search(r"\[(\d+)\]\s+(.+)", line)
             if match:
                 index = int(match.group(1))
@@ -115,9 +112,6 @@ def find_iphone_audio(audio_devices: list[AudioDevice]) -> AudioDevice | None:
 def test_camera_connection(camera_index: int, timeout: float = 5.0) -> bool:
     """
     Test if camera is actually streaming by recording a tiny sample.
-
-    This helps detect when Continuity Camera claims to be connected but isn't
-    actually streaming.
     """
     try:
         result = subprocess.run(
@@ -128,7 +122,7 @@ def test_camera_connection(camera_index: int, timeout: float = 5.0) -> bool:
                 "-framerate",
                 "30",
                 "-t",
-                "1",  # 1 second test
+                "1",
                 "-i",
                 f"{camera_index}:none",
                 "-f",
@@ -148,8 +142,6 @@ def test_camera_connection(camera_index: int, timeout: float = 5.0) -> bool:
 def wait_for_iphone_camera(max_wait: float = 30.0) -> CameraDevice | None:
     """
     Wait for iPhone camera to become available.
-
-    Continuity Camera can take a few seconds to initialize.
     """
     start = time.time()
     last_cameras: list[str] = []
@@ -158,14 +150,12 @@ def wait_for_iphone_camera(max_wait: float = 30.0) -> CameraDevice | None:
         cameras, _ = list_avfoundation_devices()
         camera_names = [c.name for c in cameras]
 
-        # Log if device list changed
         if camera_names != last_cameras:
             click.echo(f"  Detected cameras: {camera_names}")
             last_cameras = camera_names
 
         iphone = find_iphone_camera(cameras)
         if iphone is not None:
-            # Found iPhone, now test if it's actually streaming
             click.echo(f"  Found: {iphone.name} (index {iphone.index})")
             click.echo("  Testing connection...")
 
@@ -180,6 +170,91 @@ def wait_for_iphone_camera(max_wait: float = 30.0) -> CameraDevice | None:
     return None
 
 
+def preview_before_recording(camera_index: int) -> bool:
+    """
+    Show preview window to check framing before recording.
+
+    Returns True if user pressed 'r' to start recording, False if cancelled.
+    """
+    click.echo("\n  Opening preview window...")
+    click.echo("  Press 'R' to start recording, 'Q' to cancel.\n")
+
+    cap = cv2.VideoCapture(camera_index)
+    if not cap.isOpened():
+        click.echo("  ⚠ Preview unavailable, proceeding to record anyway.")
+        return True
+
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+
+    window_name = "Preview - R to Record, Q to Cancel"
+    cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+    cv2.resizeWindow(window_name, 960, 540)
+
+    result = False
+    frame_count = 0
+
+    try:
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                frame_count += 1
+                if frame_count > 100:
+                    click.echo("  ⚠ No video signal, proceeding to record anyway.")
+                    result = True
+                    break
+                time.sleep(0.03)
+                continue
+
+            frame_count = 0
+            frame = cv2.flip(frame, 1)
+
+            # Draw instructions overlay
+            overlay = frame.copy()
+            cv2.rectangle(overlay, (10, 10), (400, 50), (0, 0, 0), -1)
+            cv2.addWeighted(overlay, 0.5, frame, 0.5, 0, frame)
+            cv2.putText(
+                frame,
+                "R = Record  |  Q = Cancel",
+                (20, 38),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.8,
+                (255, 255, 255),
+                2,
+            )
+
+            cv2.imshow(window_name, frame)
+
+            key = cv2.waitKey(1) & 0xFF
+            if key == ord("r") or key == ord("R"):
+                result = True
+                break
+            elif key == ord("q") or key == ord("Q") or key == 27:
+                result = False
+                break
+
+            try:
+                if cv2.getWindowProperty(window_name, cv2.WND_PROP_VISIBLE) < 1:
+                    result = False
+                    break
+            except cv2.error:
+                result = False
+                break
+
+    except KeyboardInterrupt:
+        result = False
+
+    finally:
+        cap.release()
+        cv2.destroyAllWindows()
+        # Pump event loop multiple times to ensure window closes on macOS
+        for _ in range(10):
+            cv2.waitKey(1)
+        time.sleep(0.5)
+
+    return result
+
+
 def record_video(
     output_path: Path,
     camera_index: int,
@@ -190,10 +265,7 @@ def record_video(
 ) -> bool:
     """
     Record video using ffmpeg.
-
-    If duration is None, records until Ctrl+C.
     """
-    # Build ffmpeg command
     cmd = [
         "ffmpeg",
         "-f",
@@ -204,40 +276,34 @@ def record_video(
         resolution,
     ]
 
-    # Input specification
     if audio_index is not None:
         cmd.extend(["-i", f"{camera_index}:{audio_index}"])
     else:
         cmd.extend(["-i", f"{camera_index}:none"])
 
-    # Duration limit if specified
     if duration is not None:
         cmd.extend(["-t", str(duration)])
 
-    # Output settings - use H.264 for compatibility
-    cmd.extend(
-        [
-            "-c:v",
-            "libx264",
-            "-preset",
-            "fast",
-            "-crf",
-            "23",  # Good quality/size balance
-        ]
-    )
+    cmd.extend([
+        "-c:v",
+        "libx264",
+        "-preset",
+        "fast",
+        "-crf",
+        "23",
+    ])
 
-    # Audio codec if recording audio
     if audio_index is not None:
         cmd.extend(["-c:a", "aac", "-b:a", "128k"])
 
-    # Output file (overwrite if exists)
     cmd.extend(["-y", str(output_path)])
 
-    click.echo(f"\nRecording to: {output_path}")
+    click.echo(f"\n📹 Recording to: {output_path}")
     click.echo("Press Ctrl+C to stop recording\n")
 
+    process: subprocess.Popen[bytes] | None = None
+
     try:
-        # Run ffmpeg, allowing it to be interrupted
         process = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -245,21 +311,40 @@ def record_video(
             stderr=subprocess.PIPE,
         )
 
-        # Wait for process or interrupt
+        _, stderr = process.communicate()
+        return process.returncode == 0
+
+    except KeyboardInterrupt:
+        click.echo("\n\nStopping recording...")
+
+        if process is None:
+            return False
+
+        # Try graceful stop first
         try:
-            _, stderr = process.communicate()
-            return process.returncode == 0
-        except KeyboardInterrupt:
-            # Send 'q' to ffmpeg to stop gracefully
-            click.echo("\n\nStopping recording...")
-            if process.stdin:
+            if process.stdin and not process.stdin.closed:
                 process.stdin.write(b"q")
                 process.stdin.flush()
+        except (BrokenPipeError, OSError):
+            pass
+
+        # Wait for process to finish
+        try:
             process.wait(timeout=5)
-            return output_path.exists() and output_path.stat().st_size > 0
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+        return output_path.exists() and output_path.stat().st_size > 0
 
     except Exception as e:
         click.echo(f"Recording error: {e}", err=True)
+        if process and process.poll() is None:
+            process.terminate()
         return False
 
 
@@ -274,20 +359,23 @@ def record_diary_entry(
     use_iphone: bool = True,
     fallback_to_builtin: bool = True,
     duration: float | None = None,
+    preview: bool = True,
     verbose: bool = False,
 ) -> Path | None:
     """
     Record a diary entry.
 
-    Returns the path to the recorded file, or None if recording failed.
+    If preview=True, shows a framing preview before recording starts.
+    Returns the path to the recorded file, or None if recording failed/cancelled.
     """
     if not check_ffmpeg():
-        click.echo("Error: ffmpeg not found. Install with: brew install ffmpeg", err=True)
+        click.echo(
+            "Error: ffmpeg not found. Install with: brew install ffmpeg", err=True
+        )
         return None
 
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # List available devices
     click.echo("Scanning for cameras...")
     cameras, audio_devices = list_avfoundation_devices()
 
@@ -295,7 +383,6 @@ def record_diary_entry(
         click.echo(f"\nVideo devices: {[c.name for c in cameras]}")
         click.echo(f"Audio devices: {[a.name for a in audio_devices]}")
 
-    # Try to find iPhone
     camera: CameraDevice | None = None
     audio: AudioDevice | None = None
 
@@ -305,7 +392,9 @@ def record_diary_entry(
         if iphone_cam is None:
             click.echo("\niPhone not detected. Make sure:")
             click.echo("  1. iPhone is unlocked and nearby")
-            click.echo("  2. Continuity Camera is enabled (Settings > General > AirPlay & Continuity)")
+            click.echo(
+                "  2. Continuity Camera is enabled (Settings > General > AirPlay & Continuity)"
+            )
             click.echo("  3. Both devices are on same iCloud account")
             click.echo("  4. Bluetooth and WiFi are on")
             click.echo("\nWaiting for iPhone camera (30 seconds)...")
@@ -324,9 +413,7 @@ def record_diary_entry(
             click.echo("\nError: iPhone camera not available", err=True)
             return None
 
-    # Fallback to built-in camera
     if camera is None and fallback_to_builtin:
-        # Find first non-iPhone camera (usually FaceTime HD Camera)
         for cam in cameras:
             if not cam.is_iphone:
                 camera = cam
@@ -341,7 +428,6 @@ def record_diary_entry(
         click.echo("Error: No camera found", err=True)
         return None
 
-    # If no audio device selected, try to find Mac microphone
     if audio is None:
         for dev in audio_devices:
             if "macbook" in dev.name.lower() or "built-in" in dev.name.lower():
@@ -349,10 +435,14 @@ def record_diary_entry(
                 click.echo(f"Using audio: {audio.name}")
                 break
 
-    # Generate output filename
+    if preview:
+        if not preview_before_recording(camera.index):
+            click.echo("\nRecording cancelled.")
+            return None
+        click.echo("Starting recording...")
+
     output_path = generate_filename(output_dir)
 
-    # Record
     success = record_video(
         output_path=output_path,
         camera_index=camera.index,
