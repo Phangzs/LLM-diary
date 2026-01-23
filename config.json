@@ -1,4 +1,4 @@
 {
-  "llm_model": "qwen3:30b-a3b",
+  "llm_model": "gemma3:27b",
   "whisper_model": "mlx-community/parakeet-tdt-0.6b-v2"
 }

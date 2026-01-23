@@ -9,7 +9,7 @@ and uses a local LLM to tag, extract quotes, and maintain a living state documen
 import json
 import subprocess
 from datetime import date as date_type
-from datetime import datetime
+from datetime import datetime, time as time_type, timedelta
 from pathlib import Path
 
 import click
@@ -25,6 +25,45 @@ from llm import process_transcript_with_llm
 from record import record_diary_entry
 from state import StateManager
 from transcribe import transcribe_audio
+
+
+def parse_entry_datetime(
+    filename_stem: str, day_boundary_hour: int = 4
+) -> tuple[date_type, time_type | None]:
+    """Parse date and time from filename, applying day boundary logic.
+
+    If the recording time is before day_boundary_hour (e.g., 4am),
+    the entry is attributed to the previous day.
+
+    Returns (logical_date, actual_time).
+    """
+    try:
+        # Parse full datetime from filename: "YYYY-MM-DD_HH-MM-SS"
+        dt = datetime.strptime(filename_stem, "%Y-%m-%d_%H-%M-%S")
+        actual_time = dt.time()
+
+        # Apply day boundary: if before boundary hour, count as previous day
+        if dt.hour < day_boundary_hour:
+            logical_date = (dt - timedelta(days=1)).date()
+        else:
+            logical_date = dt.date()
+
+        return logical_date, actual_time
+    except ValueError:
+        # Try just date format: "YYYY-MM-DD"
+        try:
+            date_str = filename_stem.split("_")[0]
+            entry_date = datetime.strptime(date_str, "%Y-%m-%d").date()
+            return entry_date, None
+        except (ValueError, IndexError):
+            return datetime.now().date(), None
+
+
+def format_entry_datetime(entry_date: date_type, entry_time: time_type | None) -> str:
+    """Format date and time for display. Shows 'YYYY-MM-DD HH:MM' or just 'YYYY-MM-DD'."""
+    if entry_time:
+        return f"{entry_date} {entry_time.strftime('%H:%M')}"
+    return str(entry_date)
 
 
 def extract_audio(video_path: Path, audio_path: Path) -> bool:
@@ -146,11 +185,7 @@ def process_single_video(
 
     click.echo(f"→ Processing with {config.llm_model}...")
 
-    try:
-        date_str = stem.split("_")[0]
-        entry_date = datetime.strptime(date_str, "%Y-%m-%d").date()
-    except (ValueError, IndexError):
-        entry_date = datetime.now().date()
+    entry_date, entry_time = parse_entry_datetime(stem, config.day_boundary_hour)
 
     duration = get_video_duration(video_path)
 
@@ -180,6 +215,7 @@ def process_single_video(
         quotes=llm_result.quotes,
         video_filename=video_path.name,
         transcript_filename=transcript_path.name,
+        entry_time=entry_time,
     )
     state_manager.save()
 
@@ -273,7 +309,8 @@ def status(ctx: click.Context) -> None:
         click.echo(f"  • {arc_name}: {len(arc.updates)} updates")
         if arc.updates:
             latest = arc.updates[-1]
-            click.echo(f"    Latest ({latest.date}): {latest.summary[:60]}...")
+            dt_str = format_entry_datetime(latest.date, latest.time)
+            click.echo(f"    Latest ({dt_str}): {latest.summary[:60]}...")
 
 
 @cli.command()
@@ -373,7 +410,8 @@ def arc(ctx: click.Context, tag: str) -> None:
     click.echo(f"{'='*40}")
 
     for update in arc_data.updates:
-        click.echo(f"\n[{update.date}]")
+        dt_str = format_entry_datetime(update.date, update.time)
+        click.echo(f"\n[{dt_str}]")
         click.echo(f"  {update.summary}")
         for quote in update.quotes:
             click.echo(f'  → "{quote.text}"')
@@ -424,7 +462,8 @@ def delete(ctx: click.Context, date: str | None, last: bool, keep_files: bool, f
         click.echo("\nEntries:")
         for i, e in enumerate(entries):
             summary = e.summary[:50] + "..." if len(e.summary) > 50 else e.summary
-            click.echo(f"  [{i+1}] {e.date} - {summary}")
+            dt_str = format_entry_datetime(e.date, e.time)
+            click.echo(f"  [{i+1}] {dt_str} - {summary}")
 
         click.echo()
         choice = click.prompt("Enter number to delete (0 to cancel)", type=int, default=0)
@@ -438,8 +477,9 @@ def delete(ctx: click.Context, date: str | None, last: bool, keep_files: bool, f
         return
 
     # Show what will be deleted
+    dt_str = format_entry_datetime(target_entry.date, target_entry.time)
     click.echo(f"\nWill delete:")
-    click.echo(f"  Date: {target_entry.date}")
+    click.echo(f"  Date: {dt_str}")
     click.echo(f"  Summary: {target_entry.summary}")
     click.echo(f"  Tags: {', '.join(target_entry.tags)}")
     click.echo(f"  Video: {target_entry.video_file}")
@@ -478,7 +518,7 @@ def delete(ctx: click.Context, date: str | None, last: bool, keep_files: bool, f
     # Remove from .processed
     unmark_as_processed(config, target_entry.video_file)
 
-    click.echo(f"\n✓ Deleted entry from {target_entry.date}")
+    click.echo(f"\n✓ Deleted entry from {dt_str}")
 
 
 @cli.command()
@@ -521,7 +561,8 @@ def review(ctx: click.Context, output: Path | None) -> None:
         lines.append("-" * 40)
 
         for update in arc.updates:
-            lines.append(f"\n[{update.date}]")
+            dt_str = format_entry_datetime(update.date, update.time)
+            lines.append(f"\n[{dt_str}]")
             lines.append(f"  {update.summary}")
 
             for quote in update.quotes:
@@ -596,6 +637,28 @@ def devices() -> None:
         click.echo("   Make sure Continuity Camera is enabled and iPhone is unlocked.")
     else:
         click.echo(f"\n✓ iPhone camera ready: {iphone_cams[0].name}")
+
+
+@cli.command("config")
+@click.option("--day-boundary", "-d", type=int, help="Set day boundary hour (0-12). Entries before this hour count as previous day.")
+@click.pass_context
+def config_cmd(ctx: click.Context, day_boundary: int | None) -> None:
+    """View or set configuration options."""
+    config = Config(ctx.obj["base_dir"])
+    config.ensure_dirs()
+
+    if day_boundary is not None:
+        if not 0 <= day_boundary <= 12:
+            click.echo("Day boundary must be between 0 and 12.")
+            return
+        config.day_boundary_hour = day_boundary
+        config.save_config()
+        click.echo(f"Day boundary set to: {day_boundary}:00")
+        click.echo(f"  Entries recorded before {day_boundary}:00 will be attributed to the previous day.")
+    else:
+        click.echo("Configuration:")
+        click.echo(f"  Day boundary: {config.day_boundary_hour}:00")
+        click.echo(f"    (entries before {config.day_boundary_hour}:00 count as previous day)")
 
 
 @cli.command()
@@ -678,11 +741,13 @@ def export_md(ctx: click.Context) -> None:
             continue
 
         latest = arc.updates[-1]
+        latest_dt = format_entry_datetime(latest.date, latest.time)
         lines.append(f"### {arc_name}")
-        lines.append(f"*Last updated: {latest.date}*\n")
+        lines.append(f"*Last updated: {latest_dt}*\n")
 
         for update in arc.updates[-5:]:
-            lines.append(f"**[{update.date}]** {update.summary}")
+            dt_str = format_entry_datetime(update.date, update.time)
+            lines.append(f"**[{dt_str}]** {update.summary}")
             for quote in update.quotes:
                 ts = f" @ {quote.timestamp}" if quote.timestamp else ""
                 lines.append(f'> "{quote.text}"{ts}')

@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, time
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +17,7 @@ class ArcUpdate:
     summary: str
     quotes: list[Quote]
     video_file: str
+    time: time | None = None  # Actual recording time (date may be adjusted for day boundary)
 
 
 @dataclass
@@ -32,6 +33,7 @@ class Arc:
         summary: str,
         quotes: list[Quote],
         video_file: str,
+        entry_time: time | None = None,
     ) -> None:
         """Add an update to this arc."""
         self.updates.append(
@@ -40,6 +42,7 @@ class Arc:
                 summary=summary,
                 quotes=quotes,
                 video_file=video_file,
+                time=entry_time,
             )
         )
 
@@ -55,6 +58,7 @@ class Entry:
     video_file: str
     transcript_file: str
     mood: int | None = None
+    time: time | None = None  # Actual recording time (date may be adjusted for day boundary)
 
 
 @dataclass
@@ -96,6 +100,9 @@ class StateManager:
                 )
                 for q in e.get("quotes", [])
             ]
+            entry_time = None
+            if e.get("time"):
+                entry_time = time.fromisoformat(e["time"])
             entries.append(
                 Entry(
                     date=date.fromisoformat(e["date"]),
@@ -105,6 +112,7 @@ class StateManager:
                     video_file=e["video_file"],
                     transcript_file=e["transcript_file"],
                     mood=e.get("mood"),
+                    time=entry_time,
                 )
             )
 
@@ -120,12 +128,16 @@ class StateManager:
                     )
                     for q in u.get("quotes", [])
                 ]
+                update_time = None
+                if u.get("time"):
+                    update_time = time.fromisoformat(u["time"])
                 arc.updates.append(
                     ArcUpdate(
                         date=date.fromisoformat(u["date"]),
                         summary=u["summary"],
                         quotes=quotes,
                         video_file=u["video_file"],
+                        time=update_time,
                     )
                 )
             arcs[arc_name] = arc
@@ -139,6 +151,7 @@ class StateManager:
             entries.append(
                 {
                     "date": e.date.isoformat(),
+                    "time": e.time.isoformat() if e.time else None,
                     "tags": e.tags,
                     "summary": e.summary,
                     "quotes": [
@@ -161,6 +174,7 @@ class StateManager:
                 "updates": [
                     {
                         "date": u.date.isoformat(),
+                        "time": u.time.isoformat() if u.time else None,
                         "summary": u.summary,
                         "quotes": [
                             {
@@ -193,6 +207,7 @@ class StateManager:
         video_filename: str,
         transcript_filename: str,
         mood: int | None = None,
+        entry_time: time | None = None,
     ) -> None:
         """Add a new diary entry and update relevant arcs."""
         # Add the entry
@@ -204,6 +219,7 @@ class StateManager:
             video_file=video_filename,
             transcript_file=transcript_filename,
             mood=mood,
+            time=entry_time,
         )
         self.state.entries.append(entry)
 
@@ -218,6 +234,7 @@ class StateManager:
                 summary=summary,
                 quotes=quotes,
                 video_file=video_filename,
+                entry_time=entry_time,
             )
 
     def get_all_tags(self) -> list[str]:

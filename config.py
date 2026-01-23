@@ -31,6 +31,7 @@ class Config:
     base_dir: Path
     whisper_model: str = field(default_factory=lambda: WHISPER_MODELS.get(DEFAULT_WHISPER, DEFAULT_WHISPER))
     llm_model: str = field(default_factory=lambda: LLM_MODELS.get(DEFAULT_LLM, DEFAULT_LLM))
+    day_boundary_hour: int = 4  # Entries before this hour count as previous day
 
     # Derived paths
     raw_dir: Path = field(init=False)
@@ -59,6 +60,8 @@ class Config:
                     self.llm_model = data["llm_model"]
                 if "whisper_model" in data:
                     self.whisper_model = data["whisper_model"]
+                if "day_boundary_hour" in data:
+                    self.day_boundary_hour = data["day_boundary_hour"]
             except (json.JSONDecodeError, KeyError):
                 pass
 
@@ -67,6 +70,7 @@ class Config:
         data = {
             "llm_model": self.llm_model,
             "whisper_model": self.whisper_model,
+            "day_boundary_hour": self.day_boundary_hour,
         }
         self.config_file.write_text(json.dumps(data, indent=2))
 
