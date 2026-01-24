@@ -1,7 +1,5 @@
 """State management for the diary - maintains the living document."""
 
-from __future__ import annotations
-
 import json
 from dataclasses import dataclass, field
 from datetime import date, time
