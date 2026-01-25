@@ -106,7 +106,7 @@ Show current diary status and active arcs.
 Show details for a specific arc/tag.
 
 ```bash
-diary arc DATING
+diary arc CLASSES
 diary arc RESEARCH
 ```
 
@@ -164,7 +164,7 @@ diary model --whisper parakeet
 The `state.json` tracks:
 
 - **Entries**: Each diary entry with date, tags, summary, quotes
-- **Arcs**: Ongoing storylines organized by tag (DATING, RESEARCH, FRIENDS, etc.)
+- **Arcs**: Ongoing storylines organized by tag (CLASSES, RESEARCH, FRIENDS, etc.)
 
 Tags are generated automatically by the LLM based on what you talk about. Each unique tag becomes an "arc" that tracks progression over time.
 
