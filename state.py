@@ -204,20 +204,29 @@ class StateManager:
         self,
         date: date,
         tags: list[str],
-        summary: str,
-        quotes: list[Quote],
+        overall_summary: str,
+        arc_contents: dict[str, tuple[str, list[Quote]]],  # tag -> (summary, quotes)
         video_filename: str,
         transcript_filename: str,
         mood: int | None = None,
         entry_time: time | None = None,
     ) -> None:
-        """Add a new diary entry and update relevant arcs."""
+        """Add a new diary entry and update relevant arcs.
+
+        Args:
+            arc_contents: Dict mapping each tag to (arc_summary, arc_quotes).
+        """
+        # Collect all quotes for the entry (for backwards compat in Entry object)
+        all_quotes: list[Quote] = []
+        for _, quotes in arc_contents.values():
+            all_quotes.extend(quotes)
+
         # Add the entry
         entry = Entry(
             date=date,
             tags=tags,
-            summary=summary,
-            quotes=quotes,
+            summary=overall_summary,
+            quotes=all_quotes,
             video_file=video_filename,
             transcript_file=transcript_filename,
             mood=mood,
@@ -225,16 +234,16 @@ class StateManager:
         )
         self.state.entries.append(entry)
 
-        # Update arcs for each tag
+        # Update arcs for each tag with arc-specific content
         for tag in tags:
             if tag not in self.state.arcs:
                 self.state.arcs[tag] = Arc(name=tag)
 
-            # Find quotes relevant to this tag (for now, all quotes go to all tags)
+            arc_summary, arc_quotes = arc_contents.get(tag, (overall_summary, []))
             self.state.arcs[tag].add_update(
                 entry_date=date,
-                summary=summary,
-                quotes=quotes,
+                summary=arc_summary,
+                quotes=arc_quotes,
                 video_file=video_filename,
                 entry_time=entry_time,
             )

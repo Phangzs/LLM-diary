@@ -32,10 +32,13 @@ ollama pull qwen3:30b-a3b
 # 1. Initialize the diary directory
 diary init
 
-# 2. Record a diary entry (uses iPhone camera via Continuity Camera)
+# 2. (Optional) Set your name for personalized summaries
+diary config --name "YourName"
+
+# 3. Record a diary entry (uses iPhone camera via Continuity Camera)
 diary record
 
-# 3. That's it! The entry is automatically transcribed and tagged.
+# 4. That's it! The entry is automatically transcribed and tagged.
 ```
 
 ## Commands
@@ -151,8 +154,8 @@ diary model --whisper parakeet
 ├── raw/              # Your video files
 ├── audio/            # Extracted audio (auto-generated)
 ├── transcripts/      # Transcripts (JSON)
-├── state.json        # Machine-readable state
-├── config.json       # Your model preferences
+├── state.json        # Your diary state (entries + arcs)
+├── config.json       # Your preferences (created via `diary config`)
 └── .processed        # Tracks processed files
 ```
 

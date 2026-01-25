@@ -1,0 +1,6 @@
+{
+  "llm_model": "qwen3:30b-a3b",
+  "whisper_model": "mlx-community/parakeet-tdt-0.6b-v2",
+  "day_boundary_hour": 4,
+  "user_name": ""
+}

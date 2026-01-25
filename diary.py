@@ -18,6 +18,7 @@ from config import (
     Config,
     LLM_MODELS,
     WHISPER_MODELS,
+    get_power_status,
     resolve_llm_model,
     resolve_whisper_model,
 )
@@ -183,7 +184,15 @@ def process_single_video(
     if verbose:
         click.echo(f"   Transcribed {len(full_text)} characters")
 
-    click.echo(f"→ Processing with {config.llm_model}...")
+    # Resolve model (handle "auto" mode)
+    if config.llm_model == "auto":
+        is_plugged_in, battery_percent = get_power_status()
+        actual_model = resolve_llm_model("auto", resolve_auto=True)
+        power_status = "plugged in" if is_plugged_in else "on battery"
+        click.echo(f"→ Processing with {actual_model} ({power_status}, {battery_percent}% battery)...")
+    else:
+        actual_model = config.llm_model
+        click.echo(f"→ Processing with {actual_model}...")
 
     entry_date, entry_time = parse_entry_datetime(stem, config.day_boundary_hour)
 
@@ -195,8 +204,9 @@ def process_single_video(
         entry_date=entry_date,
         video_filename=video_path.name,
         duration_seconds=duration,
-        model=config.llm_model,
+        model=actual_model,
         existing_tags=state_manager.get_all_tags(),
+        user_name=config.user_name,
     )
 
     if llm_result is None:
@@ -208,14 +218,20 @@ def process_single_video(
         click.echo(f"   Quotes: {len(llm_result.quotes)}")
 
     click.echo("→ Updating state...")
+    # Build arc_contents from LLM result
+    arc_contents = {
+        tag: (arc.summary, arc.quotes)
+        for tag, arc in llm_result.arcs.items()
+    }
     state_manager.add_entry(
         date=entry_date,
         tags=llm_result.tags,
-        summary=llm_result.summary,
-        quotes=llm_result.quotes,
+        overall_summary=llm_result.overall_summary,
+        arc_contents=arc_contents,
         video_filename=video_path.name,
         transcript_filename=transcript_path.name,
         entry_time=entry_time,
+        mood=llm_result.mood,
     )
     state_manager.save()
 
@@ -261,7 +277,13 @@ def process(ctx: click.Context, verbose: bool, dry_run: bool, model: str | None,
 
     click.echo(f"Found {len(unprocessed)} unprocessed video(s)")
     click.echo(f"Transcription: {config.whisper_model.split('/')[-1]}")
-    click.echo(f"LLM: {config.llm_model}")
+    if config.llm_model == "auto":
+        is_plugged_in, battery_percent = get_power_status()
+        actual = resolve_llm_model("auto", resolve_auto=True)
+        status = "plugged in" if is_plugged_in else "on battery"
+        click.echo(f"LLM: auto → {actual} ({status}, {battery_percent}%)")
+    else:
+        click.echo(f"LLM: {config.llm_model}")
 
     if dry_run:
         for v in unprocessed:
@@ -288,7 +310,13 @@ def status(ctx: click.Context) -> None:
 
     click.echo(f"Diary Status")
     click.echo(f"{'='*40}")
-    click.echo(f"LLM: {config.llm_model}")
+    if config.llm_model == "auto":
+        is_plugged_in, battery_percent = get_power_status()
+        actual = resolve_llm_model("auto", resolve_auto=True)
+        status = "plugged in" if is_plugged_in else "on battery"
+        click.echo(f"LLM: auto → {actual} ({status}, {battery_percent}%)")
+    else:
+        click.echo(f"LLM: {config.llm_model}")
     click.echo(f"Transcription: {config.whisper_model}")
 
     if not config.state_file.exists():
@@ -641,22 +669,33 @@ def devices() -> None:
 
 @cli.command("config")
 @click.option("--day-boundary", "-d", type=int, help="Set day boundary hour (0-12). Entries before this hour count as previous day.")
+@click.option("--name", "-n", type=str, help="Set your name (used in summaries instead of 'the author').")
 @click.pass_context
-def config_cmd(ctx: click.Context, day_boundary: int | None) -> None:
+def config_cmd(ctx: click.Context, day_boundary: int | None, name: str | None) -> None:
     """View or set configuration options."""
     config = Config(ctx.obj["base_dir"])
     config.ensure_dirs()
+
+    changed = False
 
     if day_boundary is not None:
         if not 0 <= day_boundary <= 12:
             click.echo("Day boundary must be between 0 and 12.")
             return
         config.day_boundary_hour = day_boundary
-        config.save_config()
         click.echo(f"Day boundary set to: {day_boundary}:00")
-        click.echo(f"  Entries recorded before {day_boundary}:00 will be attributed to the previous day.")
+        changed = True
+
+    if name is not None:
+        config.user_name = name
+        click.echo(f"Name set to: {name}")
+        changed = True
+
+    if changed:
+        config.save_config()
     else:
         click.echo("Configuration:")
+        click.echo(f"  Name: {config.user_name or '(not set)'}")
         click.echo(f"  Day boundary: {config.day_boundary_hour}:00")
         click.echo(f"    (entries before {config.day_boundary_hour}:00 count as previous day)")
 
@@ -676,7 +715,10 @@ def model(ctx: click.Context, model: str | None, list_llm: bool, whisper_model: 
         click.echo("LLM model aliases:")
         for alias, full_name in LLM_MODELS.items():
             marker = " ← current" if full_name == config.llm_model else ""
-            click.echo(f"  {alias}: {full_name}{marker}")
+            if alias == "auto":
+                click.echo(f"  {alias}: llama (plugged in) / gemma3 (battery){marker}")
+            else:
+                click.echo(f"  {alias}: {full_name}{marker}")
         click.echo("\nYou can also use any Ollama model name directly.")
         return
 
@@ -705,7 +747,13 @@ def model(ctx: click.Context, model: str | None, list_llm: bool, whisper_model: 
     if changed:
         config.save_config()
     elif not list_llm and not list_whisper:
-        click.echo(f"LLM: {config.llm_model}")
+        if config.llm_model == "auto":
+            is_plugged_in, battery_percent = get_power_status()
+            actual = resolve_llm_model("auto", resolve_auto=True)
+            status = "plugged in" if is_plugged_in else "on battery"
+            click.echo(f"LLM: auto → {actual} ({status}, {battery_percent}%)")
+        else:
+            click.echo(f"LLM: {config.llm_model}")
         click.echo(f"Whisper: {config.whisper_model}")
         click.echo("\nUse 'diary model -l' to list LLM aliases")
         click.echo("Use 'diary model --list-whisper' to list transcription aliases")
